@@ -1,3 +1,9 @@
+
+[![Go CI](https://github.com/0xN0nc3Br34k3r/go-config-foundation/actions/workflows/ci.yml/badge.svg)](https://github.com/0xN0nc3Br34k3r/go-config-foundation/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/language-Go-00ADD8.svg)](https://go.dev/)
+[![License](https://img.shields.io/github/license/0xN0nc3Br34k3r/go-config-foundation)](LICENSE)
+
+
 # Go Config Foundation
 
 **A reusable configuration foundation for Go applications.**
