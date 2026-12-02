@@ -351,3 +351,370 @@ func TestLoadEnvFileAccessError(t *testing.T) {
 		t.Errorf("error = %q, want file access context", err)
 	}
 }
+
+func TestLoadWithOptions(t *testing.T) {
+	t.Run("successfully loads only selected modules", func(t *testing.T) {
+		clearLoadEnvironment(t)
+
+		dir := t.TempDir()
+
+		envContent := strings.Replace(
+			validLoadEnv(),
+			"POSTGRES_PORT=5432",
+			"POSTGRES_PORT=not-a-number",
+			1,
+		)
+
+		envFile := writeEnvFile(t, dir, ".env", envContent)
+
+		cfg, err := LoadWithOptions(
+			[]string{envFile},
+			WithModules(ModuleApp),
+		)
+		if err != nil {
+			t.Fatalf("LoadWithOptions() error = %v", err)
+		}
+
+		if cfg == nil {
+			t.Fatal("LoadWithOptions() returned nil config")
+		}
+
+		if cfg.App.Name != "test-api" {
+			t.Errorf("App.Name = %q, want %q", cfg.App.Name, "test-api")
+		}
+
+		if !cfg.HasModule(ModuleApp) {
+			t.Error("HasModule(ModuleApp) = false, want true")
+		}
+
+		if cfg.HasModule(ModulePostgres) {
+			t.Error("HasModule(ModulePostgres) = true, want false")
+		}
+
+		if cfg.Postgres.Port != 0 {
+			t.Errorf("Postgres.Port = %d, want 0 for an unselected module", cfg.Postgres.Port)
+		}
+
+		loaded := cfg.LoadedModules()
+		if len(loaded) != 1 || loaded[0] != ModuleApp {
+			t.Errorf("LoadedModules() = %v, want [%s]", loaded, ModuleApp)
+		}
+	})
+}
+
+func TestLoadWithOptionsModuleSelection(t *testing.T) {
+	tests := []struct {
+		name    string
+		options []LoadOption
+		wantErr bool
+	}{
+		{
+			name:    "rejects empty module selection",
+			options: nil,
+			wantErr: true,
+		},
+		{
+			name: "rejects duplicate modules",
+			options: []LoadOption{
+				WithModules(ModuleApp, ModuleApp),
+			},
+			wantErr: true,
+		},
+		{
+			name: "rejects unsupported modules",
+			options: []LoadOption{
+				WithModules(Module("unsupported")),
+			},
+			wantErr: true,
+		},
+		{
+			name: "rejects valid and unsupported modules",
+			options: []LoadOption{
+				WithModules(ModuleApp, Module("unsupported")),
+			},
+			wantErr: true,
+		},
+		{
+			name: "accepts valid module selection",
+			options: []LoadOption{
+				WithModules(ModuleApp, ModuleHTTP),
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearLoadEnvironment(t)
+
+			cfg, err := LoadWithOptions(nil, tt.options...)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("LoadWithOptions() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.wantErr {
+				if cfg != nil {
+					t.Errorf("LoadWithOptions() config = %v, want nil", cfg)
+				}
+				return
+			}
+
+			if cfg == nil {
+				t.Fatal("LoadWithOptions() returned nil config")
+			}
+
+			if !cfg.HasModule(ModuleApp) || !cfg.HasModule(ModuleHTTP) {
+				t.Errorf("LoadedModules() = %v, want App and HTTP", cfg.LoadedModules())
+			}
+		})
+	}
+}
+
+func TestLoadWithOptionsParseError(t *testing.T) {
+	t.Run("returns error for invalid selected module configuration", func(t *testing.T) {
+		clearLoadEnvironment(t)
+
+		dir := t.TempDir()
+
+		envContent := strings.Replace(
+			validLoadEnv(),
+			"APP_PORT=8080",
+			"APP_PORT=not-a-number",
+			1,
+		)
+
+		envFile := writeEnvFile(t, dir, ".env", envContent)
+
+		cfg, err := LoadWithOptions(
+			[]string{envFile},
+			WithModules(ModuleApp),
+		)
+
+		if err == nil {
+			t.Fatal("LoadWithOptions() error = nil, want parse error")
+		}
+
+		if cfg != nil {
+			t.Errorf("LoadWithOptions() config = %v, want nil", cfg)
+		}
+
+		if !strings.Contains(err.Error(), "failed to parse environment variables") {
+			t.Errorf("LoadWithOptions() error = %q, want parse error context", err)
+		}
+	})
+}
+
+func TestLoadWithOptionsMultipleModules(t *testing.T) {
+	t.Run("successfully loads all selected modules", func(t *testing.T) {
+		clearLoadEnvironment(t)
+
+		dir := t.TempDir()
+		envFile := writeEnvFile(t, dir, ".env", validLoadEnv())
+
+		cfg, err := LoadWithOptions(
+			[]string{envFile},
+			WithModules(ModuleApp, ModulePostgres, ModuleHTTP),
+		)
+		if err != nil {
+			t.Fatalf("LoadWithOptions() error = %v", err)
+		}
+
+		if cfg == nil {
+			t.Fatal("LoadWithOptions() returned nil config")
+		}
+
+		for _, module := range []Module{
+			ModuleApp,
+			ModulePostgres,
+			ModuleHTTP,
+		} {
+			if !cfg.HasModule(module) {
+				t.Errorf("HasModule(%s) = false, want true", module)
+			}
+		}
+
+		if cfg.App.Name != "test-api" {
+			t.Errorf("App.Name = %q, want %q", cfg.App.Name, "test-api")
+		}
+
+		if cfg.Postgres.Port != 5432 {
+			t.Errorf("Postgres.Port = %d, want 5432", cfg.Postgres.Port)
+		}
+
+		loaded := cfg.LoadedModules()
+		if len(loaded) != 3 {
+			t.Errorf("LoadedModules() = %v, want 3 modules", loaded)
+		}
+	})
+}
+
+func TestLoadWithOptionsModuleOrder(t *testing.T) {
+	clearLoadEnvironment(t)
+
+	dir := t.TempDir()
+	envFile := writeEnvFile(t, dir, ".env", validLoadEnv())
+
+	cfg, err := LoadWithOptions(
+		[]string{envFile},
+		WithModules(ModuleHTTP, ModuleApp, ModulePostgres),
+	)
+	if err != nil {
+		t.Fatalf("LoadWithOptions() error = %v", err)
+	}
+
+	want := []Module{
+		ModuleApp,
+		ModulePostgres,
+		ModuleHTTP,
+	}
+
+	got := cfg.LoadedModules()
+
+	if len(got) != len(want) {
+		t.Fatalf("LoadedModules() = %v, want %v", got, want)
+	}
+
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("LoadedModules()[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLoadLoadsAllModules(t *testing.T) {
+	clearLoadEnvironment(t)
+
+	dir := t.TempDir()
+	envFile := writeEnvFile(t, dir, ".env", validLoadEnv())
+
+	cfg, err := Load(envFile)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg == nil {
+		t.Fatal("Load() returned nil config")
+	}
+
+	got := cfg.LoadedModules()
+
+	if len(got) != len(allModules) {
+		t.Fatalf("LoadedModules() = %v, want %v", got, allModules)
+	}
+
+	for i, want := range allModules {
+		if got[i] != want {
+			t.Errorf("LoadedModules()[%d] = %s, want %s", i, got[i], want)
+		}
+	}
+
+	for _, module := range allModules {
+		if !cfg.HasModule(module) {
+			t.Errorf("HasModule(%s) = false, want true", module)
+		}
+	}
+}
+
+func TestLoadWithOptionsNilOption(t *testing.T) {
+	clearLoadEnvironment(t)
+
+	dir := t.TempDir()
+	envFile := writeEnvFile(t, dir, ".env", validLoadEnv())
+
+	cfg, err := LoadWithOptions(
+		[]string{envFile},
+		nil,
+		WithModules(ModuleApp),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("LoadWithOptions() error = %v", err)
+	}
+
+	if cfg == nil {
+		t.Fatal("LoadWithOptions() returned nil config")
+	}
+
+	if !cfg.HasModule(ModuleApp) {
+		t.Error("HasModule(ModuleApp) = false, want true")
+	}
+
+	if len(cfg.LoadedModules()) != 1 {
+		t.Errorf("LoadedModules() = %v, want only ModuleApp", cfg.LoadedModules())
+	}
+}
+
+func TestLoadWithOptionsMultipleOptions(t *testing.T) {
+	tests := []struct {
+		name    string
+		options []LoadOption
+		want    []Module
+		wantErr bool
+	}{
+		{
+			name: "accumulates modules from multiple options",
+			options: []LoadOption{
+				WithModules(ModuleApp),
+				WithModules(ModuleHTTP),
+			},
+			want: []Module{ModuleApp, ModuleHTTP},
+		},
+		{
+			name: "rejects duplicate modules across options",
+			options: []LoadOption{
+				WithModules(ModuleApp),
+				WithModules(ModuleApp),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearLoadEnvironment(t)
+
+			cfg, err := LoadWithOptions(nil, tt.options...)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("LoadWithOptions() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.wantErr {
+				if cfg != nil {
+					t.Errorf("LoadWithOptions() config = %v, want nil", cfg)
+				}
+				return
+			}
+
+			if cfg == nil {
+				t.Fatal("LoadWithOptions() returned nil config")
+			}
+
+			got := cfg.LoadedModules()
+
+			if len(got) != len(tt.want) {
+				t.Fatalf("LoadedModules() = %v, want %v", got, tt.want)
+			}
+
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("LoadedModules()[%d] = %s, want %s", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestParseModuleUnsupportedModule(t *testing.T) {
+	cfg := &Config{}
+
+	err := parseModule(cfg, Module("unsupported"))
+	if err == nil {
+		t.Fatal("expected an error for unsupported module")
+	}
+
+	if !strings.Contains(err.Error(), `config: unsupported module "unsupported"`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
