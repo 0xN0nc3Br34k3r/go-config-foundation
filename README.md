@@ -120,13 +120,16 @@ modules := cfg.LoadedModules()
 
 Only selected modules are parsed and validated. `Load()` remains available when you want to load everything.
 
-## Configuration and Documentation
+## Documentation
 
-The repository includes `.env.example` as a reference for available environment variables.
+Detailed documentation is available in the [`docs/`](docs/) directory:
 
-For detailed documentation, including configuration fields, defaults, validation rules, production requirements, and security recommendations, see:
+- [Configuration](docs/configuration.md) — Configuration modules, fields, environment variables, and defaults.
+- [Loading](docs/loading.md) — Loading configuration, selective module loading, and usage examples.
+- [Validation](docs/validation.md) — Validation rules, cross-module checks, and error handling.
+- [Security](docs/security.md) — Security-related configuration, production requirements, and deployment recommendations.
 
-**[Configuration Documentation](docs/configuration.md)**
+See [`.env.example`](.env.example) for an example environment configuration.
 
 ## Important
 
