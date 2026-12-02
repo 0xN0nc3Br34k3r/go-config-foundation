@@ -348,6 +348,104 @@ func TestConfigValidateProductionRequirements(t *testing.T) {
 	}
 }
 
+func TestConfigValidateSelectedProductionRequirements(t *testing.T) {
+	tests := []struct {
+		name    string
+		module  Module
+		modify  func(*Config)
+		wantErr bool
+	}{
+		{
+			name:   "cookies requirement skipped when cookies not selected",
+			module: ModuleCookies,
+			modify: func(c *Config) {
+				c.Cookies.Secure = false
+			},
+		},
+		{
+			name:   "cookies requirement enforced when cookies selected",
+			module: ModuleCookies,
+			modify: func(c *Config) {
+				c.Cookies.Secure = false
+			},
+			wantErr: true,
+		},
+		{
+			name:   "postgres requirement skipped when postgres not selected",
+			module: ModulePostgres,
+			modify: func(c *Config) {
+				c.Postgres.SSLMode = "require"
+			},
+		},
+		{
+			name:   "postgres requirement enforced when postgres selected",
+			module: ModulePostgres,
+			modify: func(c *Config) {
+				c.Postgres.SSLMode = "require"
+			},
+			wantErr: true,
+		},
+		{
+			name:   "redis requirement skipped when redis not selected",
+			module: ModuleRedis,
+			modify: func(c *Config) {
+				c.Redis.TLSEnabled = false
+			},
+		},
+		{
+			name:   "redis requirement enforced when redis selected",
+			module: ModuleRedis,
+			modify: func(c *Config) {
+				c.Redis.TLSEnabled = false
+			},
+			wantErr: true,
+		},
+		{
+			name:   "logging requirement skipped when logging not selected",
+			module: ModuleLogging,
+			modify: func(c *Config) {
+				c.Logging.Level = "DEBUG"
+			},
+		},
+		{
+			name:   "logging requirement enforced when logging selected",
+			module: ModuleLogging,
+			modify: func(c *Config) {
+				c.Logging.Level = "DEBUG"
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfigForValidation()
+
+			cfg.App.Env = EnvironmentProduction
+			cfg.Cookies.Secure = true
+			cfg.Postgres.SSLMode = "verify-full"
+			cfg.Redis.TLSEnabled = true
+			cfg.Logging.Level = "info"
+
+			cfg.loadedModules = map[Module]struct{}{
+				ModuleApp: {},
+			}
+
+			if tt.wantErr {
+				cfg.loadedModules[tt.module] = struct{}{}
+			}
+
+			tt.modify(cfg)
+
+			err := cfg.Validate()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestConfigValidateProductionConfiguration(t *testing.T) {
 	cfg := validConfigForValidation()
 
@@ -420,6 +518,75 @@ func TestConfigValidateShutdownTimeoutRelationship(t *testing.T) {
 	}
 }
 
+func TestConfigValidateSelectedShutdownTimeoutRelationship(t *testing.T) {
+	tests := []struct {
+		name    string
+		modules map[Module]struct{}
+		wantErr bool
+	}{
+		{
+			name: "both modules selected and timeout relationship is valid",
+			modules: map[Module]struct{}{
+				ModuleApp:  {},
+				ModuleHTTP: {},
+			},
+			wantErr: false,
+		},
+		{
+			name: "both modules selected and HTTP timeout exceeds application timeout",
+			modules: map[Module]struct{}{
+				ModuleApp:  {},
+				ModuleHTTP: {},
+			},
+			wantErr: true,
+		},
+		{
+			name: "only app selected skips cross-module validation",
+			modules: map[Module]struct{}{
+				ModuleApp: {},
+			},
+			wantErr: false,
+		},
+		{
+			name: "only HTTP selected skips cross-module validation",
+			modules: map[Module]struct{}{
+				ModuleHTTP: {},
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfigForValidation()
+			cfg.loadedModules = tt.modules
+
+			cfg.App.ShutdownTimeoutSeconds = 10
+			cfg.HTTP.ShutdownTimeoutSeconds = 15
+
+			if !tt.wantErr {
+				cfg.HTTP.ShutdownTimeoutSeconds = 5
+			}
+
+			err := cfg.Validate()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.wantErr && !strings.Contains(
+				err.Error(),
+				"HTTP_SHUTDOWN_TIMEOUT_SECONDS",
+			) {
+				t.Fatalf(
+					"Validate() error = %v, want shutdown timeout relationship error",
+					err,
+				)
+			}
+		})
+	}
+}
+
 func TestConfigValidateJWTAudienceSeparation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -463,6 +630,73 @@ func TestConfigValidateJWTAudienceSeparation(t *testing.T) {
 				if !strings.Contains(err.Error(), "user and administrator JWT audiences must be different") {
 					t.Fatalf("Validate() error = %v, want audience separation error", err)
 				}
+			}
+		})
+	}
+}
+
+func TestConfigValidateSelectedJWTAudienceSeparation(t *testing.T) {
+	tests := []struct {
+		name    string
+		modules map[Module]struct{}
+		user    string
+		admin   string
+		wantErr bool
+	}{
+		{
+			name: "JWT selected with different audiences",
+			modules: map[Module]struct{}{
+				ModuleJWT: {},
+			},
+			user:  "api-user",
+			admin: "api-admin",
+		},
+		{
+			name: "JWT selected with identical audiences",
+			modules: map[Module]struct{}{
+				ModuleJWT: {},
+			},
+			user:    "api",
+			admin:   "api",
+			wantErr: true,
+		},
+		{
+			name: "JWT not selected with identical audiences",
+			modules: map[Module]struct{}{
+				ModuleApp: {},
+			},
+			user:  "api",
+			admin: "api",
+		},
+		{
+			name:    "no modules selected with identical audiences",
+			modules: map[Module]struct{}{},
+			user:    "api",
+			admin:   "api",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfigForValidation()
+			cfg.loadedModules = tt.modules
+			cfg.JWT.User.Audience = tt.user
+			cfg.JWT.Admin.Audience = tt.admin
+
+			err := cfg.Validate()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.wantErr && !strings.Contains(
+				err.Error(),
+				"user and administrator JWT audiences must be different",
+			) {
+				t.Fatalf(
+					"Validate() error = %v, want audience separation error",
+					err,
+				)
 			}
 		})
 	}
@@ -537,6 +771,73 @@ func TestConfigValidatePasswordPepperJWTSecretSeparation(t *testing.T) {
 	}
 }
 
+func TestConfigValidateSelectedPasswordPepperJWTSecretSeparation(t *testing.T) {
+	tests := []struct {
+		name    string
+		modules map[Module]struct{}
+		wantErr bool
+	}{
+		{
+			name: "both modules selected with different secrets",
+			modules: map[Module]struct{}{
+				ModuleJWT:             {},
+				ModulePasswordHashing: {},
+			},
+		},
+		{
+			name: "both modules selected with reused secret",
+			modules: map[Module]struct{}{
+				ModuleJWT:             {},
+				ModulePasswordHashing: {},
+			},
+			wantErr: true,
+		},
+		{
+			name: "only JWT selected skips secret separation",
+			modules: map[Module]struct{}{
+				ModuleJWT: {},
+			},
+		},
+		{
+			name: "only PasswordHashing selected skips secret separation",
+			modules: map[Module]struct{}{
+				ModulePasswordHashing: {},
+			},
+		},
+		{
+			name:    "no modules selected skips secret separation",
+			modules: map[Module]struct{}{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfigForValidation()
+			cfg.loadedModules = tt.modules
+
+			if tt.wantErr {
+				cfg.PasswordHashing.User.Pepper = cfg.JWT.User.AccessSecret
+			}
+
+			err := cfg.Validate()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			if tt.wantErr && !strings.Contains(
+				err.Error(),
+				"password peppers must not reuse JWT signing secrets",
+			) {
+				t.Fatalf(
+					"Validate() error = %v, want password pepper/JWT secret separation error",
+					err,
+				)
+			}
+		})
+	}
+}
+
 func TestConfigValidateMultipleErrors(t *testing.T) {
 	cfg := validConfigForValidation()
 
@@ -564,5 +865,18 @@ func TestConfigValidateMultipleErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), message) {
 			t.Errorf("Validate() error = %v, want error containing %q", err, message)
 		}
+	}
+}
+
+func TestValidateModulesNilConfig(t *testing.T) {
+	var cfg *Config
+
+	err := cfg.validateModules(map[Module]struct{}{})
+	if err == nil {
+		t.Fatal("expected an error for nil config")
+	}
+
+	if err.Error() != "config must not be nil" {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
